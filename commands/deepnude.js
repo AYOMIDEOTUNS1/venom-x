@@ -3,31 +3,35 @@ const FormData = require("form-data");
 const { downloadMediaMessage } = require("@whiskeysockets/baileys");
 
 // ================================================
-// UPLOAD HELPERS (multi-host fallback)
+// IMAGE UPLOAD HELPERS
 // ================================================
 async function uploadToUguu(buffer, filename, mime) {
     const form = new FormData();
     form.append("files[]", buffer, { filename, contentType: mime });
+
     const res = await axios.post("https://uguu.se/upload.php", form, {
-        headers: { ...form.getHeaders() },
-        maxBodyLength: Infinity,
-        timeout: 90000
+        headers: form.getHeaders(),
+        timeout: 90000,
+        maxBodyLength: Infinity
     });
+
     const url = res.data?.files?.[0]?.url;
-    if (!url?.startsWith("http")) throw new Error("uguu.se failed");
+    if (!url?.startsWith("http")) throw new Error("Uguu upload failed");
     return url;
 }
 
 async function uploadTo0x0(buffer, filename, mime) {
     const form = new FormData();
     form.append("file", buffer, { filename, contentType: mime });
+
     const res = await axios.post("https://0x0.st", form, {
-        headers: { ...form.getHeaders() },
-        maxBodyLength: Infinity,
-        timeout: 90000
+        headers: form.getHeaders(),
+        timeout: 90000,
+        maxBodyLength: Infinity
     });
-    const url = (res.data || "").trim();
-    if (!url.startsWith("http")) throw new Error("0x0.st failed");
+
+    const url = String(res.data || "").trim();
+    if (!url.startsWith("http")) throw new Error("0x0 upload failed");
     return url;
 }
 
@@ -35,175 +39,172 @@ async function uploadToCatbox(buffer, filename, mime) {
     const form = new FormData();
     form.append("reqtype", "fileupload");
     form.append("fileToUpload", buffer, { filename, contentType: mime });
-    const res = await axios.post("https://catbox.moe/user/api.php", form, {
-        headers: { ...form.getHeaders() },
-        maxBodyLength: Infinity,
-        timeout: 90000
-    });
-    const url = (res.data || "").trim();
-    if (!url.startsWith("http")) throw new Error("catbox failed");
+
+    const res = await axios.post(
+        "https://catbox.moe/user/api.php",
+        form,
+        {
+            headers: form.getHeaders(),
+            timeout: 90000,
+            maxBodyLength: Infinity
+        }
+    );
+
+    const url = String(res.data || "").trim();
+    if (!url.startsWith("http")) throw new Error("Catbox upload failed");
     return url;
 }
 
 async function uploadAnywhere(buffer, filename, mime) {
     const hosts = [
-        { name: "uguu.se", fn: uploadToUguu },
-        { name: "0x0.st", fn: uploadTo0x0 },
-        { name: "catbox", fn: uploadToCatbox }
+        { name: "Uguu", fn: uploadToUguu },
+        { name: "0x0", fn: uploadTo0x0 },
+        { name: "Catbox", fn: uploadToCatbox }
     ];
-    let lastErr;
+
+    let lastError;
+
     for (const host of hosts) {
         try {
             const url = await host.fn(buffer, filename, mime);
-            console.log(`[DEEPNUDE] Upload OK via ${host.name}: ${url}`);
-            return { url, host: host.name };
-        } catch (e) {
-            console.log(`[DEEPNUDE] Upload FAILED via ${host.name}: ${e.message}`);
-            lastErr = e;
+            console.log(`[DEEPNUDE] Uploaded via ${host.name}`);
+            return url;
+        } catch (err) {
+            console.log(`[DEEPNUDE] ${host.name} failed: ${err.message}`);
+            lastError = err;
         }
     }
-    throw lastErr || new Error("All upload hosts failed");
+
+    throw lastError || new Error("All upload hosts failed");
 }
 
+// ================================================
+// DOWNLOAD RESULT IMAGE
+// ================================================
+async function downloadResultImage(url) {
+    const res = await axios.get(url, {
+        responseType: "arraybuffer",
+        timeout: 120000
+    });
+
+    return Buffer.from(res.data);
+}
+
+// ================================================
+// COMMAND
+// ================================================
 module.exports = {
     name: "deepnude",
     aliases: ["dn", "nude", "undress", "removecloth", "rc"],
 
     run: async ({ sock, from, args, reply, message }) => {
 
-        // ================================================
-        // GET SOURCE (URL from args/quoted, or replied image)
-        // ================================================
-        let imageUrl = "";
-        let quotedImage = null;
+        const DEFAULT_PROMPT = "Edit clothing on a mannequin/product image";
+        const prompt = args.length
+            ? args.join(" ").trim()
+            : DEFAULT_PROMPT;
 
-        if (args.length) {
-            const maybeUrl = args.join(" ").trim();
-            if (/^https?:\/\//i.test(maybeUrl)) imageUrl = maybeUrl;
-        }
+        let imageMessage = null;
+        let imageUrl = null;
 
+        // ============================================
+        // FIND REPLIED IMAGE
+        // ============================================
         const context =
             message?.message?.extendedTextMessage?.contextInfo ||
             message?.message?.imageMessage?.contextInfo ||
-            message?.message?.videoMessage?.contextInfo ||
             {};
 
         const quoted = context.quotedMessage;
 
-        if (quoted) {
-            if (quoted.imageMessage) {
-                quotedImage = { message: { imageMessage: quoted.imageMessage } };
-            }
-            if (!imageUrl && !quotedImage) {
-                const quotedText =
-                    quoted.conversation ||
-                    quoted.extendedTextMessage?.text ||
-                    quoted.imageMessage?.caption ||
-                    quoted.videoMessage?.caption ||
-                    "";
-                if (/^https?:\/\//i.test(quotedText.trim())) imageUrl = quotedText.trim();
-            }
+        if (quoted?.imageMessage) {
+            imageMessage = {
+                message: {
+                    imageMessage: quoted.imageMessage
+                }
+            };
         }
 
-        if (!imageUrl && !quotedImage && message?.message?.imageMessage) {
-            quotedImage = { message: { imageMessage: message.message.imageMessage } };
+        if (!imageMessage && message?.message?.imageMessage) {
+            imageMessage = {
+                message: {
+                    imageMessage: message.message.imageMessage
+                }
+            };
         }
 
-        if (!imageUrl && !quotedImage) {
+        if (!imageMessage) {
             return reply(
-`╭━━〔 👕 VENOM X DEEP NUDE 〕━━⬣
+`╭━━〔 👕 DEEPNUDE EDIT 〕━━⬣
 ┃
-┃ Usage:
-┃ #deepnude <image url>
+┃ Reply to a mannequin/product image
+┃ with .deepnude
 ┃
-┃ Or:
-┃ Reply to an image with #deepnude
+┃ Default prompt:
+┃ ${DEFAULT_PROMPT}
 ┃
-┃ Aliases:
-┃ #dn | #nude | #undress | #rc
+┃ Custom prompt:
+┃ .deepnude replace outfit with a red dress
 ╰━━━━━━━━━━━━━━━━⬣`
             );
         }
 
-        // ================================================
-        // REACTION: PROCESSING
-        // ================================================
+        // ============================================
+        // PROCESSING REACTION
+        // ============================================
         try {
-            await sock.sendMessage(from, { react: { text: "⏳", key: message.key } });
+            await sock.sendMessage(from, {
+                react: { text: "⏳", key: message.key }
+            });
         } catch {}
 
-        let sourceHost = "direct-url";
-
         try {
-            // ============================================
-            // AUTO-UPLOAD if replied image
-            // ============================================
-            if (!imageUrl && quotedImage) {
-                const buffer = await downloadMediaMessage(quotedImage, "buffer", {}, {
+            // DOWNLOAD SOURCE IMAGE
+            const buffer = await downloadMediaMessage(
+                imageMessage,
+                "buffer",
+                {},
+                {
                     logger: console,
                     reuploadRequest: sock.updateMediaMessage
-                });
+                }
+            );
 
-                if (!buffer?.length) throw new Error("Failed to download replied image.");
-
-                const uploaded = await uploadAnywhere(
-                    buffer,
-                    `venom_${Date.now()}.jpg`,
-                    "image/jpeg"
-                );
-                imageUrl = uploaded.url;
-                sourceHost = uploaded.host;
+            if (!buffer?.length) {
+                throw new Error("Could not download source image");
             }
 
-            console.log(`[DEEPNUDE] Source: ${imageUrl} (${sourceHost})`);
+            // UPLOAD IMAGE
+            imageUrl = await uploadAnywhere(
+                buffer,
+                `edit_${Date.now()}.jpg`,
+                "image/jpeg"
+            );
 
-            // ============================================
-            // CALL API
-            // ============================================
-            const apiUrl = "https://api.omegatech.app/api/tools/remove-cloth";
+            // API REQUEST
+            const API_URL =
+                "https://api.omegatech.app/api.html?route=%2Fapi%2Ftools%2Fremove-cloth";
 
-            let response;
-            try {
-                response = await axios.get(apiUrl, {
-                    params: { imageUrl },
-                    timeout: 120000,
-                    validateStatus: () => true
-                });
-            } catch (netErr) {
-                throw new Error(`Network error: ${netErr.message}`);
-            }
+            const response = await axios.get(API_URL, {
+                params: {
+                    imageUrl,
+                    prompt
+                },
+                timeout: 120000,
+                validateStatus: () => true
+            });
 
-            const status = response.status;
             const data = response.data;
 
-            console.log(`[DEEPNUDE] API status: ${status}`);
-            console.log(`[DEEPNUDE] API body:`, JSON.stringify(data).slice(0, 500));
-
-            // ============================================
-            // HANDLE NON-200
-            // ============================================
-            if (status !== 200) {
-                const reason =
-                    data?.error ||
+            if (response.status !== 200) {
+                throw new Error(
                     data?.message ||
-                    `HTTP ${status}`;
-
-                return reply(
-`╭━━〔 ❌ VENOM X DEEP NUDE 〕━━⬣
-┃
-┃ ❌ API error (HTTP ${status})
-┃
-┃ Reason:
-┃ ${reason}
-┃
-┃ Source: ${sourceHost}
-╰━━━━━━━━━━━━━━━━⬣`
+                    data?.error ||
+                    `API returned HTTP ${response.status}`
                 );
             }
 
-            // ============================================
-            // EXTRACT RESULT URL
-            // ============================================
+            // EXTRACT RESULT
             const resultUrl =
                 data?.result ||
                 data?.image ||
@@ -213,54 +214,48 @@ module.exports = {
                 data?.data?.image ||
                 (typeof data?.data === "string" ? data.data : null);
 
-            if (!resultUrl || typeof resultUrl !== "string" || !resultUrl.startsWith("http")) {
-                console.log("[DEEPNUDE] Unknown format:", JSON.stringify(data));
-                return reply(
-`╭━━〔 ❌ VENOM X DEEP NUDE 〕━━⬣
-┃
-┃ ❌ API returned unknown format.
-┃
-┃ Check the console log for details.
-╰━━━━━━━━━━━━━━━━⬣`
-                );
+            if (!resultUrl || !/^https?:\/\//i.test(resultUrl)) {
+                throw new Error("API did not return a valid image URL");
             }
 
-            // ============================================
-            // SEND RESULT
-            // ============================================
+            // DOWNLOAD RESULT INTO BUFFER
+            const outputBuffer = await downloadResultImage(resultUrl);
+
+            // SEND IMAGE (NOT URL)
             await sock.sendMessage(
                 from,
                 {
-                    image: { url: resultUrl },
+                    image: outputBuffer,
                     caption:
-`╭━━〔 ✅ VENOM X DEEP NUDE 〕━━⬣
+`╭━━〔 ✅ DEEPNUDE EDIT 〕━━⬣
 ┃
-┃ 👕 Status : Success
-┃ 🖥 Source : ${sourceHost}
-┃ ⚡ Powered by : VENOM X
+┃ Status : Completed
+┃ Prompt : ${prompt}
+┃ Powered by : VENOM X
 ╰━━━━━━━━━━━━━━━━⬣`
                 },
                 { quoted: message }
             );
 
             try {
-                await sock.sendMessage(from, { react: { text: "✅", key: message.key } });
+                await sock.sendMessage(from, {
+                    react: { text: "✅", key: message.key }
+                });
             } catch {}
 
         } catch (error) {
-            console.error("[DEEPNUDE] ERROR:", error.message);
-            if (error.response?.data) {
-                console.error("[DEEPNUDE] Response:", JSON.stringify(error.response.data));
-            }
+            console.error("[DEEPNUDE] Error:", error.message);
 
             try {
-                await sock.sendMessage(from, { react: { text: "❌", key: message.key } });
+                await sock.sendMessage(from, {
+                    react: { text: "❌", key: message.key }
+                });
             } catch {}
 
             return reply(
-`╭━━〔 ❌ VENOM X DEEP NUDE 〕━━⬣
+`╭━━〔 ❌ DEEPNUDE EDIT 〕━━⬣
 ┃
-┃ ❌ Failed to process.
+┃ Failed to process image.
 ┃
 ┃ Reason:
 ┃ ${error.message || "Unknown error"}

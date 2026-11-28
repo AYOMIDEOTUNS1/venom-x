@@ -1,17 +1,25 @@
 "use strict";
 
 /**
- * VENOM X — #play / #song / #music
- * Search YouTube → download MP3 (multi-fallback)
+ * VENOM X — #play
+ * Search → cover image + caption → audio
+ * No Omegatech
  */
 
 const axios = require("axios");
+const yts = require("yt-search");
 const { getSettings } = require("../lib/settingsCache");
 
-let yts = null;
+let ytdl = null;
 try {
-    yts = require("yt-search");
+    ytdl = require("@distube/ytdl-core");
 } catch (e) {}
+
+const PIPED = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.private.coffee"
+];
 
 function px() {
     try {
@@ -21,139 +29,142 @@ function px() {
     }
 }
 
-function fmtDur(sec) {
+function formatDur(sec) {
     sec = Math.floor(Number(sec) || 0);
     const m = Math.floor(sec / 60);
     const s = sec % 60;
     return m + ":" + String(s).padStart(2, "0");
 }
 
-async function searchYoutube(query) {
-    // 1) yt-search package
-    if (typeof yts === "function") {
-        try {
-            const r = await yts(query);
-            const v = (r.videos || []).filter(function (x) {
-                return x && x.videoId && (x.seconds || 0) < 900;
-            });
-            if (v.length) {
-                return v.slice(0, 6).map(function (x) {
-                    return {
-                        title: x.title,
-                        url: x.url,
-                        videoId: x.videoId,
-                        thumbnail: x.thumbnail,
-                        timestamp: x.timestamp || fmtDur(x.seconds),
-                        author: (x.author && x.author.name) || "Unknown"
-                    };
-                });
-            }
-        } catch (e) {
-            console.log("yts err:", e.message);
-        }
-    }
-
-    // 2) public search API
-    try {
-        const { data } = await axios.get(
-            "https://api.siputzx.my.id/api/s/youtube",
-            {
-                params: { query: query },
-                timeout: 25000,
-                headers: { "User-Agent": "VENOM-X" }
-            }
-        );
-        const list = (data && data.data) || [];
-        const out = [];
-        for (let i = 0; i < list.length && out.length < 6; i++) {
-            const x = list[i];
-            if (!x || x.type && x.type !== "video") continue;
-            out.push({
-                title: x.title,
-                url: x.url || ("https://youtube.com/watch?v=" + x.videoId),
-                videoId: x.videoId,
-                thumbnail: x.thumbnail || x.image,
-                timestamp: (x.duration && x.duration.timestamp) || x.timestamp || "",
-                author: (x.author && x.author.name) || x.author || "Unknown"
-            });
-        }
-        if (out.length) return out;
-    } catch (e) {
-        console.log("siputzx search:", e.message);
-    }
-
-    throw new Error("Search failed — try another song name");
+function pickVideoId(query) {
+    const m = String(query || "").match(
+        /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/))([a-zA-Z0-9_-]{6,})/i
+    );
+    return m ? m[1] : null;
 }
 
-async function downloadMp3(videoUrl) {
-    const endpoints = [
-        function () {
-            return axios.get(
-                "https://apis.davidcyriltech.my.id/download/ytmp3",
-                {
-                    params: { url: videoUrl },
-                    timeout: 60000,
-                    headers: { "User-Agent": "VENOM-X" }
-                }
-            );
-        },
-        function () {
-            return axios.get(
-                "https://apis.davidcyriltech.my.id/youtube/mp3",
-                {
-                    params: { url: videoUrl },
-                    timeout: 60000,
-                    headers: { "User-Agent": "VENOM-X" }
-                }
-            );
-        }
-    ];
-
-    let last = null;
-    for (let i = 0; i < endpoints.length; i++) {
-        try {
-            const { data } = await endpoints[i]();
-            const r = (data && data.result) || data || {};
-            const link =
-                r.download_url ||
-                r.downloadUrl ||
-                r.url ||
-                r.audio ||
-                r.dlink ||
-                (r.result && (r.result.download_url || r.result.url));
-            if (link) {
-                return {
-                    url: link,
-                    title: r.title || "",
-                    thumb: r.thumbnail || r.thumb || ""
-                };
-            }
-            last = new Error("No download link in response");
-        } catch (e) {
-            last = e;
-        }
-    }
-    throw last || new Error("All MP3 extractors failed");
+async function searchYt(query) {
+    const r = await yts(query);
+    const v = (r.videos || [])[0];
+    if (!v) throw new Error("No results found.");
+    return {
+        id: v.videoId,
+        title: v.title || "Unknown",
+        artist: v.author?.name || "Unknown",
+        url: v.url,
+        duration: v.timestamp || formatDur(v.seconds),
+        seconds: v.seconds || 0,
+        views: v.views || 0,
+        thumbnail:
+            v.thumbnail ||
+            v.image ||
+            "https://i.ytimg.com/vi/" + v.videoId + "/hqdefault.jpg"
+    };
 }
 
-async function bufferFromUrl(url) {
+async function getById(id) {
+    const r = await yts({ videoId: id });
+    if (!r || !r.title) throw new Error("Video not found.");
+    return {
+        id: id,
+        title: r.title || "Unknown",
+        artist: r.author?.name || "Unknown",
+        url: "https://www.youtube.com/watch?v=" + id,
+        duration: r.timestamp || formatDur(r.seconds),
+        seconds: r.seconds || 0,
+        views: r.views || 0,
+        thumbnail:
+            r.thumbnail ||
+            "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+    };
+}
+
+async function downloadBuf(url, timeout) {
     const res = await axios.get(url, {
         responseType: "arraybuffer",
-        timeout: 120000,
-        maxContentLength: 25 * 1024 * 1024,
-        headers: { "User-Agent": "VENOM-X" },
+        timeout: timeout || 120000,
+        maxContentLength: 40 * 1024 * 1024,
+        headers: {
+            "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+        },
         validateStatus: function (s) {
             return s >= 200 && s < 400;
         }
     });
-    const buf = Buffer.from(res.data || []);
-    if (buf.length < 5000) throw new Error("Audio file too small / empty");
-    return buf;
+    return Buffer.from(res.data);
+}
+
+async function audioFromYtdl(videoUrl) {
+    if (!ytdl) throw new Error("ytdl missing");
+    const info = await ytdl.getInfo(videoUrl, {
+        requestOptions: {
+            headers: {
+                "User-Agent":
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+            }
+        }
+    });
+    const format = ytdl.chooseFormat(info.formats, {
+        quality: "highestaudio",
+        filter: "audioonly"
+    });
+    if (!format || !format.url) throw new Error("No audio format");
+    return {
+        url: format.url,
+        mime: format.mimeType || "audio/webm",
+        source: "ytdl"
+    };
+}
+
+async function audioFromPiped(videoId) {
+    let last = null;
+    for (let i = 0; i < PIPED.length; i++) {
+        try {
+            const res = await axios.get(
+                PIPED[i] + "/streams/" + videoId,
+                {
+                    timeout: 25000,
+                    headers: { "User-Agent": "VENOM-X" }
+                }
+            );
+            const streams = res.data?.audioStreams || [];
+            if (!streams.length) throw new Error("no audioStreams");
+            streams.sort(function (a, b) {
+                return (b.bitrate || 0) - (a.bitrate || 0);
+            });
+            const best = streams[0];
+            if (!best.url) throw new Error("no url");
+            return {
+                url: best.url,
+                mime: best.mimeType || "audio/mp4",
+                source: "piped:" + PIPED[i]
+            };
+        } catch (e) {
+            last = e;
+        }
+    }
+    throw last || new Error("Piped failed");
+}
+
+async function resolveAudio(meta) {
+    const errors = [];
+    try {
+        return await audioFromYtdl(meta.url);
+    } catch (e) {
+        errors.push("ytdl: " + e.message);
+    }
+    try {
+        return await audioFromPiped(meta.id);
+    } catch (e) {
+        errors.push("piped: " + e.message);
+    }
+    throw new Error(errors.join(" | "));
 }
 
 module.exports = {
     name: "play",
-    aliases: ["song", "music"],
+    aliases: ["song", "music", "ytplay"],
 
     run: async function ({ sock, from, args, reply, message }) {
         const q = (args || []).join(" ").trim();
@@ -163,80 +174,76 @@ module.exports = {
 
 Usage:
 ${px()}play <song name>
+${px()}play <youtube link>
 
 Example:
 ${px()}play Alone Marshmello
-${px()}play Burna Boy Last Last
 
 ╰━━━━━━━━━━━━━━━━⬣`
             );
         }
 
+        await reply("🔍 Searching…");
+
         try {
-            await reply("🔍 Searching: *" + q + "* …");
+            let meta;
+            const id = pickVideoId(q);
+            if (id) meta = await getById(id);
+            else meta = await searchYt(q);
 
-            const results = await searchYoutube(q);
-            const pick = results[0];
-            if (!pick) throw new Error("No results");
-
-            await reply(
-                "⏬ Downloading…\n🎵 *" +
-                    pick.title +
-                    "*\n👤 " +
-                    pick.author +
-                    (pick.timestamp ? "\n⏱ " + pick.timestamp : "")
-            );
-
-            const dl = await downloadMp3(pick.url);
-            const audio = await bufferFromUrl(dl.url);
+            if (meta.seconds > 600) {
+                return reply("❌ Track longer than 10 minutes is blocked.");
+            }
 
             const caption =
 `╭━━〔 🎵 VENOM X PLAY 〕━━⬣
-┃ 🎶 ${pick.title}
-┃ 👤 ${pick.author}
-┃ ⏱ ${pick.timestamp || "—"}
+┃
+┃ 📀 *${meta.title}*
+┃ 🎤 ${meta.artist}
+┃ ⏱️ ${meta.duration}
+┃ 🔗 ${meta.url}
+┃
+┃ ⏳ Sending audio…
 ╰━━━━━━━━━━━━━━━━⬣`;
 
-            if (pick.thumbnail || dl.thumb) {
-                try {
-                    const img = await axios.get(pick.thumbnail || dl.thumb, {
-                        responseType: "arraybuffer",
-                        timeout: 15000
-                    });
-                    await sock.sendMessage(
-                        from,
-                        {
-                            image: Buffer.from(img.data),
-                            caption: caption
-                        },
-                        { quoted: message }
-                    );
-                } catch (e) {
-                    await reply(caption);
-                }
-            } else {
+            // 1) cover + caption
+            try {
+                const img = await downloadBuf(meta.thumbnail, 20000);
+                await sock.sendMessage(
+                    from,
+                    { image: img, caption: caption },
+                    { quoted: message }
+                );
+            } catch (e) {
                 await reply(caption);
             }
 
+            // 2) audio
+            const audio = await resolveAudio(meta);
+            const bin = await downloadBuf(audio.url, 120000);
+            if (!bin.length || bin.length < 1000) {
+                throw new Error("Empty audio download");
+            }
+
+            const isMp4 = /mp4|m4a/i.test(audio.mime || "");
             await sock.sendMessage(
                 from,
                 {
-                    audio: audio,
-                    mimetype: "audio/mpeg",
-                    fileName: String(pick.title).slice(0, 40) + ".mp3",
+                    audio: bin,
+                    mimetype: isMp4 ? "audio/mp4" : "audio/mpeg",
+                    fileName: String(meta.title).slice(0, 60) + (isMp4 ? ".m4a" : ".mp3"),
                     ptt: false
                 },
                 { quoted: message }
             );
         } catch (err) {
-            console.log("PLAY ERROR:", err.message);
+            console.log("[PLAY ERROR]", err.message);
             return reply(
 `╭━━〔 ❌ PLAY FAILED 〕━━⬣
 
 ${String(err.message || err).slice(0, 280)}
 
-Try another song name.
-If this keeps happening on Botkeep, host may be blocking music APIs (same as TikTok 403).
+Try another title or link.
 
 ╰━━━━━━━━━━━━━━━━⬣`
             );
