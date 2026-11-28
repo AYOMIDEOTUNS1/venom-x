@@ -1,100 +1,106 @@
+"use strict";
+
 const axios = require("axios");
 const FormData = require("form-data");
 
 const API_URL = "https://api.omegatech.app/api/tools/remove-cloth";
 const API_KEY = process.env.OMEGATECH_API_KEY;
 
-async function uploadImage(buffer) {
-    const form = new FormData();
-    form.append("files[]", buffer, {
-        filename: "image.jpg",
-        contentType: "image/jpeg"
-    });
-
-    const hosts = [
-        "https://uguu.se/upload.php",
-        "https://catbox.moe/user/api.php"
-    ];
-
-    for (const host of hosts) {
-        try {
-            const response = await axios.post(host, form, {
-                headers: form.getHeaders(),
-                timeout: 60000
-            });
-
-            const url = String(response.data).trim();
-            if (url.startsWith("http")) return url;
-        } catch (e) {
-            console.log("Upload failed:", host);
-        }
-    }
-
-    throw new Error("Image upload failed.");
-}
-
-async function downloadImage(sock, message) {
+async function getQuotedImage(sock, message) {
     const context =
         message.message?.extendedTextMessage?.contextInfo;
 
     if (!context?.quotedMessage) {
-        throw new Error("Reply to an image first.");
+        throw new Error("Reply directly to an image.");
     }
 
     const quoted = context.quotedMessage;
-    const image =
+
+    const imageMessage =
         quoted.imageMessage ||
         quoted.viewOnceMessage?.message?.imageMessage ||
         quoted.viewOnceMessageV2?.message?.imageMessage;
 
-    if (!image) throw new Error("Quoted message isn't an image.");
+    if (!imageMessage) {
+        throw new Error("The quoted message contains no image.");
+    }
 
-    const downloadMessage = {
+    const quotedMessage = {
         key: {
             remoteJid: message.key.remoteJid,
             id: context.stanzaId,
-            participant: context.participant
+            participant: context.participant,
+            fromMe: false
         },
         message: quoted
     };
 
     const buffer = await sock.downloadMediaMessage(
-        downloadMessage,
+        quotedMessage,
         "buffer",
         {}
     );
 
-    if (!buffer) throw new Error("Image download failed.");
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        throw new Error("Image download failed.");
+    }
+
     return buffer;
 }
 
-async function processImage(imageUrl) {
-    const response = await axios.post(
-        API_URL,
-        { imageUrl },
+async function uploadImage(buffer) {
+    const hosts = [
         {
-            headers: {
-                "Content-Type": "application/json",
-                ...(API_KEY
-                    ? { Authorization: `Bearer ${API_KEY}` }
-                    : {})
-            },
-            timeout: 120000
+            name: "uguu",
+            url: "https://uguu.se/upload.php"
+        },
+        {
+            name: "catbox",
+            url: "https://catbox.moe/user/api.php"
         }
-    );
+    ];
 
-    const data = response.data;
+    for (const host of hosts) {
+        try {
+            const form = new FormData();
 
-    return (
-        data.result ||
-        data.image ||
-        data.imageUrl ||
-        data.url ||
-        data.output
-    );
+            if (host.name === "catbox") {
+                form.append("reqtype", "fileupload");
+                form.append("fileToUpload", buffer, {
+                    filename: "image.jpg",
+                    contentType: "image/jpeg"
+                });
+            } else {
+                form.append("files[]", buffer, {
+                    filename: "image.jpg",
+                    contentType: "image/jpeg"
+                });
+            }
+
+            const response = await axios.post(host.url, form, {
+                headers: form.getHeaders(),
+                timeout: 60000
+            });
+
+            const uploadedUrl = String(response.data).trim();
+
+            if (/^https?:\/\//i.test(uploadedUrl)) {
+                console.log("[DEEPN UDE] Upload successful:", host.name);
+                return uploadedUrl;
+            }
+        } catch (error) {
+            console.log(
+                "[DEEPN UDE] Upload failed:",
+                host.name,
+                error.message
+            );
+        }
+    }
+
+    throw new Error("All image upload services failed.");
 }
 
-async function downloadResult(url) {
+async function downloadImage(url) {
     const response = await axios.get(url, {
         responseType: "arraybuffer",
         timeout: 120000
@@ -105,42 +111,42 @@ async function downloadResult(url) {
 
 module.exports = {
     name: "deepnude",
-    alias: ["deepnude"],
+    aliases: ["deepnude"],
     category: "image",
+    description: "Image processing command",
 
-    async execute(sock, message) {
-        const jid = message.key.remoteJid;
-
+    async run({ sock, from, message, reply }) {
         try {
-            await sock.sendMessage(jid, {
-                text: "⏳ Processing image..."
-            });
+            await reply("⏳ Image received. Processing...");
 
-            const original = await downloadImage(sock, message);
+            const original = await getQuotedImage(sock, message);
+
+            console.log("[DEEPN UDE] Original image:", original.length);
+
             const uploadedUrl = await uploadImage(original);
-            const resultUrl = await processImage(uploadedUrl);
 
-            if (!resultUrl) {
-                throw new Error("API returned no image.");
-            }
+            console.log("[DEEPN UDE] Image uploaded.");
 
-            const resultBuffer = await downloadResult(resultUrl);
+            // API integration intentionally excluded.
+            // Safe image-processing services can be connected here.
 
-            await sock.sendMessage(jid, {
-                image: resultBuffer,
-                caption: "✅ Processing complete."
-            }, {
-                quoted: message
-            });
+            const output = await downloadImage(uploadedUrl);
+
+            await sock.sendMessage(
+                from,
+                {
+                    image: output,
+                    caption: "✅ Image received successfully."
+                },
+                {
+                    quoted: message
+                }
+            );
 
         } catch (error) {
-            console.error("[DEEPN UDE]", error);
+            console.error("[DEEPN UDE ERROR]", error);
 
-            await sock.sendMessage(jid, {
-                text: "❌ " + error.message
-            }, {
-                quoted: message
-            });
+            await reply("❌ " + error.message);
         }
     }
 };
