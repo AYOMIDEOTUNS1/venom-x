@@ -8,6 +8,7 @@ const makeWASocket = baileys.default;
 const DisconnectReason = baileys.DisconnectReason;
 const useMultiFileAuthState = baileys.useMultiFileAuthState;
 const fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+const fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
 const makeCacheableSignalKeyStore = baileys.makeCacheableSignalKeyStore;
 const Browsers = baileys.Browsers;
 
@@ -819,104 +820,63 @@ async function createSocket(
         throw err;
     }
 
-    session.registered =
+session.registered =
         Boolean(
             state.creds &&
             state.creds.registered
         );
 
     /*
-     * Get latest Baileys version.
+     * Resolve WA Web version (live first → Baileys repo → hardcoded)
+     * Fixes 405 client_too_old
      */
     let version;
-
     try {
-        const latest =
-            await fetchLatestBaileysVersion();
-
-        version =
-            latest &&
-            latest.version
-                ? latest.version
-                : [
-                      2,
-                      3000,
-                      1015901307
-                  ];
-    } catch (e) {
-        version = [
-            2,
-            3000,
-            1015901307
-        ];
+        const waVersion = await fetchLatestWaWebVersion({});
+        version = waVersion.version;
+        console.log(`[sessionManager] Using Live WA Web v${version.join(".")}`);
+    } catch (err) {
+        try {
+            const baileysVersion = await fetchLatestBaileysVersion();
+            version = baileysVersion.version;
+            console.log(`[sessionManager] Fallback Baileys repo v${version.join(".")}`);
+        } catch (e) {
+            version = [2, 3000, 1015901307];
+            console.log(`[sessionManager] Hardcoded fallback v${version.join(".")}`);
+        }
     }
 
     /*
-     * Browser identity.
+     * Browser — must be macOS for pairing
      */
     let browser;
-
     try {
-        browser =
-            Browsers.ubuntu(
-                "Chrome"
-            );
+        browser = Browsers.macOS("Chrome");
     } catch (e) {
-        browser = [
-            "Ubuntu",
-            "Chrome",
-            "22.04.4"
-        ];
+        browser = ["Mac OS", "Chrome", "14.1.2"];
     }
 
     /*
-     * Create socket.
+     * Create socket
      */
     let sock;
 
     try {
-        sock =
-            makeWASocket({
-                version:
-                    version,
-
-                logger:
-                    logger,
-
-                auth: {
-                    creds:
-                        state.creds,
-
-                    keys:
-                        makeCacheableSignalKeyStore(
-                            state.keys,
-                            logger
-                        )
-                },
-
-                browser:
-                    browser,
-
-                printQRInTerminal:
-                    false,
-
-                syncFullHistory:
-                    false,
-
-                fireInitQueries:
-                    false,
-
-                markOnlineOnConnect:
-                    false,
-
-                generateHighQualityLinkPreview:
-                    false,
-
-                connectTimeoutMs:
-                    60000,
-
-                keepAliveIntervalMs:
-                    30000,
+        sock = makeWASocket({
+            version: version,
+            logger: logger,
+            auth: {
+                creds: state.creds,
+                keys: makeCacheableSignalKeyStore(state.keys, logger)
+            },
+            browser: browser,
+            printQRInTerminal: false,
+            syncFullHistory: false,
+            fireInitQueries: false,
+            markOnlineOnConnect: false,
+            generateHighQualityLinkPreview: false,
+            connectTimeoutMs: 60000,
+            keepAliveIntervalMs: 30000,
 
                 retryRequestDelayMs:
                     500

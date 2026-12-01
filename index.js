@@ -90,7 +90,6 @@ async function loadBaileys() {
 
 /** Prefer live WA Web revision — fixes 405 client_too_old */
 async function resolveWaVersion(B) {
-    // 1) Live from web.whatsapp.com/sw.js
     if (typeof B.fetchLatestWaWebVersion === "function") {
         try {
             const live = await B.fetchLatestWaWebVersion({});
@@ -106,7 +105,6 @@ async function resolveWaVersion(B) {
         }
     }
 
-    // 2) Baileys repo version
     if (typeof B.fetchLatestBaileysVersion === "function") {
         try {
             const fb = await B.fetchLatestBaileysVersion();
@@ -122,7 +120,6 @@ async function resolveWaVersion(B) {
         }
     }
 
-    // 3) Pin (update if WA bumps again)
     const pin = [2, 3000, 1056616254];
     console.log("📲 WA Web version (pinned):", pin.join("."));
     return pin;
@@ -213,7 +210,6 @@ async function startWhatsApp() {
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
         const version = await resolveWaVersion(B);
 
-        // Prefer official browser helper (MACOS platform) — helps pairing / 405
         const browser =
             Browsers && typeof Browsers.macOS === "function"
                 ? Browsers.macOS("Chrome")
@@ -262,7 +258,6 @@ async function startWhatsApp() {
 
                 console.log("❌ WhatsApp closed. code:", code);
 
-                // 401 logout
                 if (code === DisconnectReason.loggedOut || code === 401) {
                     console.log(
                         "🚪 Logged out (401). Delete auth folder + pair again from Telegram."
@@ -272,18 +267,15 @@ async function startWhatsApp() {
                     return;
                 }
 
-                // 405 = client too old / rejected handshake
                 if (code === 405) {
                     console.log(
                         "⚠️ 405 client_too_old — will refetch live WA version on next start"
                     );
-                    // clear baileys cache so version is fetched again
                     global.__VENOM.baileys = null;
                     scheduleReconnect("405", 60000);
                     return;
                 }
 
-                // 515 after successful pair
                 if (code === 515) {
                     scheduleReconnect("515", 5000);
                     return;
