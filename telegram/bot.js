@@ -60,10 +60,30 @@ function startTelegramBot() {
                 options
             );
         } catch (err) {
-            console.log(
-                "Telegram send error:",
-                err?.message || err
-            );
+            if (
+                options.parse_mode &&
+                /parse entities|can't parse entities/i.test(
+                    String(err?.message || "")
+                )
+            ) {
+                console.log("⚠️ Telegram formatting rejected; retrying plain text");
+
+                const fallback = { ...options };
+                delete fallback.parse_mode;
+
+                try {
+                    return await bot.sendMessage(
+                        chatId,
+                        String(text),
+                        fallback
+                    );
+                } catch (retryErr) {
+                    console.log("Telegram retry failed:", retryErr?.message || retryErr);
+                    return null;
+                }
+            }
+
+            console.log("Telegram send error:", err?.message || err);
             return null;
         }
     }
