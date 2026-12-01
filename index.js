@@ -2,12 +2,12 @@
 
 /**
  * VENOM X — single entry (Botkeep / Pterodactyl / Render)
- * Fixes packed here:
- *  - AUTH_DIR that works on /home/container (not /data)
- *  - Only ONE Telegram poller (stops 409 if nothing else runs)
- *  - Only ONE WhatsApp start
- *  - Backoff on 408 / 515 / 401
- *  - Clear logs for pair / host limits
+ * Fixes:
+ *  - Live WA Web version (fixes 405 client_too_old)
+ *  - Browsers.macOS("Chrome") for pairing
+ *  - AUTH_DIR that works on /home/container
+ *  - One Telegram / one WhatsApp start
+ *  - Backoff on 405 / 408 / 515 / 401
  */
 
 require("dotenv").config();
@@ -20,7 +20,6 @@ const pino = require("pino");
 const PORT = process.env.PORT || 3000;
 const logger = pino({ level: process.env.LOG_LEVEL || "silent" });
 
-// ─── globals: prevent double start ───────────────────────────
 if (!global.__VENOM) {
     global.__VENOM = {
         tgStarted: false,
@@ -32,7 +31,6 @@ if (!global.__VENOM) {
     };
 }
 
-// ─── AUTH DIR (Botkeep-safe) ─────────────────────────────────
 function resolveAuthDir() {
     const candidates = [
         process.env.AUTH_DIR,
@@ -44,7 +42,6 @@ function resolveAuthDir() {
     for (let i = 0; i < candidates.length; i++) {
         const dir = path.resolve(String(candidates[i]));
         try {
-            // never use broken /data on pterodactyl unless it exists
             if (dir === "/data" || dir.startsWith("/data/")) {
                 try {
                     fs.accessSync("/data", fs.constants.W_OK);
@@ -68,7 +65,6 @@ function resolveAuthDir() {
 const AUTH_DIR = resolveAuthDir();
 console.log("📁 AUTH_DIR =", AUTH_DIR);
 
-// ─── HTTP keep-alive ─────────────────────────────────────────
 http
     .createServer(function (req, res) {
         res.writeHead(200, { "Content-Type": "text/plain" });
@@ -78,7 +74,6 @@ http
         console.log("🌐 HTTP on port " + PORT);
     });
 
-// ─── helpers ─────────────────────────────────────────────────
 function hasCreds() {
     try {
         return fs.existsSync(path.join(AUTH_DIR, "creds.json"));
@@ -93,6 +88,46 @@ async function loadBaileys() {
     return global.__VENOM.baileys;
 }
 
+/** Prefer live WA Web revision — fixes 405 client_too_old */
+async function resolveWaVersion(B) {
+    // 1) Live from web.whatsapp.com/sw.js
+    if (typeof B.fetchLatestWaWebVersion === "function") {
+        try {
+            const live = await B.fetchLatestWaWebVersion({});
+            if (live && live.version) {
+                console.log(
+                    "📲 WA Web version (live):",
+                    live.version.join(".")
+                );
+                return live.version;
+            }
+        } catch (e) {
+            console.log("⚠️ fetchLatestWaWebVersion failed:", e.message);
+        }
+    }
+
+    // 2) Baileys repo version
+    if (typeof B.fetchLatestBaileysVersion === "function") {
+        try {
+            const fb = await B.fetchLatestBaileysVersion();
+            if (fb && fb.version) {
+                console.log(
+                    "📲 WA Web version (baileys):",
+                    fb.version.join(".")
+                );
+                return fb.version;
+            }
+        } catch (e) {
+            console.log("⚠️ fetchLatestBaileysVersion failed:", e.message);
+        }
+    }
+
+    // 3) Pin (update if WA bumps again)
+    const pin = [2, 3000, 1056616254];
+    console.log("📲 WA Web version (pinned):", pin.join("."));
+    return pin;
+}
+
 function scheduleReconnect(reason, ms) {
     if (global.__VENOM.reconnectTimer) return;
     const delay = ms || 20000;
@@ -103,7 +138,7 @@ function scheduleReconnect(reason, ms) {
         global.__VENOM.reconnectTimer = null;
         startWhatsApp().catch(function (err) {
             console.log("Reconnect failed:", err.message);
-            scheduleReconnect("error", 25000);
+            scheduleReconnect("error", 30000);
         });
     }, delay);
 }
@@ -111,7 +146,9 @@ function scheduleReconnect(reason, ms) {
 function startWaitLog() {
     if (global.__VENOM.waitTimer) return;
     global.__VENOM.waitTimer = setInterval(function () {
-        console.log("⏳ WA waiting — pair 2347077417996 from Telegram (no QR)");
+        console.log(
+            "⏳ WA waiting — pair 2347077417996 from Telegram (no QR)"
+        );
     }, 60000);
 }
 
@@ -136,7 +173,6 @@ function bindHandlers(sock) {
     });
 }
 
-// ─── Telegram ONCE only ──────────────────────────────────────
 function startTelegramOnce(sock) {
     if (global.__VENOM.tgStarted) {
         console.log("📲 Telegram already running — skip");
@@ -160,7 +196,6 @@ function startTelegramOnce(sock) {
     }
 }
 
-// ─── WhatsApp ────────────────────────────────────────────────
 async function startWhatsApp() {
     if (global.__VENOM.waStarting) return;
     global.__VENOM.waStarting = true;
@@ -171,20 +206,18 @@ async function startWhatsApp() {
             default: makeWASocket,
             useMultiFileAuthState,
             DisconnectReason,
-            fetchLatestBaileysVersion,
-            makeCacheableSignalKeyStore
+            makeCacheableSignalKeyStore,
+            Browsers
         } = B;
 
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+        const version = await resolveWaVersion(B);
 
-        let version;
-        try {
-            const v = await fetchLatestBaileysVersion();
-            version = v.version;
-            console.log("📲 WA Web version:", (version || []).join("."));
-        } catch (e) {
-            version = [2, 3000, 1015901307];
-        }
+        // Prefer official browser helper (MACOS platform) — helps pairing / 405
+        const browser =
+            Browsers && typeof Browsers.macOS === "function"
+                ? Browsers.macOS("Chrome")
+                : ["Mac OS", "Chrome", "120.0.0"];
 
         const sock = makeWASocket({
             version: version,
@@ -194,7 +227,7 @@ async function startWhatsApp() {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, logger)
             },
-            browser: ["VENOM-X", "Chrome", "120.0.0"],
+            browser: browser,
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
@@ -229,11 +262,8 @@ async function startWhatsApp() {
 
                 console.log("❌ WhatsApp closed. code:", code);
 
-                // logged out — stop tight loop
-                if (
-                    code === DisconnectReason.loggedOut ||
-                    code === 401
-                ) {
+                // 401 logout
+                if (code === DisconnectReason.loggedOut || code === 401) {
                     console.log(
                         "🚪 Logged out (401). Delete auth folder + pair again from Telegram."
                     );
@@ -242,19 +272,29 @@ async function startWhatsApp() {
                     return;
                 }
 
-                // 515 = restart required after pair — reconnect fast
+                // 405 = client too old / rejected handshake
+                if (code === 405) {
+                    console.log(
+                        "⚠️ 405 client_too_old — will refetch live WA version on next start"
+                    );
+                    // clear baileys cache so version is fetched again
+                    global.__VENOM.baileys = null;
+                    scheduleReconnect("405", 60000);
+                    return;
+                }
+
+                // 515 after successful pair
                 if (code === 515) {
                     scheduleReconnect("515", 5000);
                     return;
                 }
 
-                // 408 timeout
                 if (code === 408 || code === 428) {
                     scheduleReconnect(String(code), 20000);
                     return;
                 }
 
-                scheduleReconnect(String(code || "close"), 15000);
+                scheduleReconnect(String(code || "close"), 20000);
             }
         });
 
@@ -274,12 +314,11 @@ async function startWhatsApp() {
     }
 }
 
-// ─── boot ────────────────────────────────────────────────────
 console.log("═══════════════════════════════════════");
 console.log(" VENOM X boot");
 console.log(" AUTH:", AUTH_DIR);
-console.log(" NOTE: Telegram 409 = another process still uses the same bot token");
-console.log(" NOTE: TikTok 403 on Botkeep = host blocked TikWM (use Render/VPS)");
+console.log(" NOTE: Telegram 409 = another process uses the same bot token");
+console.log(" NOTE: 405 = stale WA version — using live fetchLatestWaWebVersion");
 console.log("═══════════════════════════════════════");
 
 startWhatsApp().catch(function (err) {
@@ -289,10 +328,9 @@ startWhatsApp().catch(function (err) {
 
 process.on("unhandledRejection", function (err) {
     const msg = err && err.message ? err.message : String(err);
-    // don't spam axios 403 stacks
     if (/status code 403/.test(msg)) {
         console.log(
-            "⛔ Outbound 403 (host blocked API). TikTok/etc will fail on this server."
+            "⛔ Outbound 403 (host blocked API). TikTok/etc may fail on this server."
         );
         return;
     }
