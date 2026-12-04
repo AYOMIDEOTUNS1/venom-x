@@ -80,7 +80,7 @@ function resolveAuthDir() {
     return fallback;
 }
 
-const AUTH_DIR = resolveAuthDir();
+const AUTH_DIR = process.env.AUTH_DIR || "/home/container/auth_info_baileys";
 
 console.log("📁 AUTH_DIR =", AUTH_DIR);
 
